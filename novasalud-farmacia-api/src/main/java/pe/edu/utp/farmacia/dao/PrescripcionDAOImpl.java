@@ -58,29 +58,48 @@ public class PrescripcionDAOImpl implements PrescripcionDAO {
         String sp = "{CALL sp_registrar_prescripcion(?, ?, ?, ?, ?, ?, ?, ?)}";
         int idGenerado = 0;
 
-        try (Connection conn = ConexionDB.getConnection();
-             CallableStatement cs = conn.prepareCall(sp)) {
-            cs.setString(1, p.getCodigoPrescripcion());
-            if (p.getIdPacienteExterno() != null) cs.setInt(2, p.getIdPacienteExterno()); else cs.setNull(2, java.sql.Types.INTEGER);
-            if (p.getIdMedicoExterno() != null) cs.setInt(3, p.getIdMedicoExterno()); else cs.setNull(3, java.sql.Types.INTEGER);
-            if (p.getIdAtencionExterna() != null) cs.setInt(4, p.getIdAtencionExterna()); else cs.setNull(4, java.sql.Types.INTEGER);
-            cs.setTimestamp(5, p.getFechaPrescripcion());
-            cs.setString(6, p.getInstruccionesGenerales());
-            cs.setString(7, p.getEstado());
-            cs.setString(8, usuarioRegistro);
+        try (Connection conn = ConexionDB.getConnection()) {
+            boolean autoCommitOriginal = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                try (CallableStatement cs = conn.prepareCall(sp)) {
+                    cs.setString(1, p.getCodigoPrescripcion());
+                    if (p.getIdPacienteExterno() != null) cs.setInt(2, p.getIdPacienteExterno()); else cs.setNull(2, java.sql.Types.INTEGER);
+                    if (p.getIdMedicoExterno() != null) cs.setInt(3, p.getIdMedicoExterno()); else cs.setNull(3, java.sql.Types.INTEGER);
+                    if (p.getIdAtencionExterna() != null) cs.setInt(4, p.getIdAtencionExterna()); else cs.setNull(4, java.sql.Types.INTEGER);
+                    cs.setTimestamp(5, p.getFechaPrescripcion());
+                    cs.setString(6, p.getInstruccionesGenerales());
+                    cs.setString(7, p.getEstado());
+                    cs.setString(8, usuarioRegistro);
 
-            try (ResultSet rs = cs.executeQuery()) {
-                if (rs.next()) {
-                    idGenerado = rs.getInt("id_prescripcion");
-                    p.setIdPrescripcion(idGenerado);
+                    try (ResultSet rs = cs.executeQuery()) {
+                        if (rs.next()) {
+                            idGenerado = rs.getInt("id_prescripcion");
+                            p.setIdPrescripcion(idGenerado);
+                        }
+                    }
                 }
-            }
-        }
 
-        if (idGenerado > 0 && p.getDetalles() != null && !p.getDetalles().isEmpty()) {
-            for (PrescripcionDetalle detalle : p.getDetalles()) {
-                detalle.setIdPrescripcion(idGenerado);
-                registrarDetalle(detalle, usuarioRegistro);
+                if (idGenerado > 0 && p.getDetalles() != null && !p.getDetalles().isEmpty()) {
+                    for (PrescripcionDetalle detalle : p.getDetalles()) {
+                        detalle.setIdPrescripcion(idGenerado);
+                        registrarDetalleEnConexion(conn, detalle, usuarioRegistro);
+                    }
+                }
+
+                conn.commit();
+            } catch (SQLException ex) {
+                try {
+                    conn.rollback();
+                } catch (SQLException rollbackEx) {
+                    ex.addSuppressed(rollbackEx);
+                }
+                throw ex;
+            } finally {
+                try {
+                    conn.setAutoCommit(autoCommitOriginal);
+                } catch (SQLException ignored) {
+                }
             }
         }
 
@@ -148,17 +167,22 @@ public class PrescripcionDAOImpl implements PrescripcionDAO {
 
     @Override
     public int registrarDetalle(PrescripcionDetalle d, String usuarioRegistro) throws SQLException {
+        try (Connection conn = ConexionDB.getConnection()) {
+            return registrarDetalleEnConexion(conn, d, usuarioRegistro);
+        }
+    }
+
+    private int registrarDetalleEnConexion(Connection conn, PrescripcionDetalle d, String usuarioRegistro) throws SQLException {
         String sp = "{CALL sp_registrar_prescripcion_detalle(?, ?, ?, ?, ?, ?, ?, ?, ?)}";
-        try (Connection conn = ConexionDB.getConnection();
-             CallableStatement cs = conn.prepareCall(sp)) {
+        try (CallableStatement cs = conn.prepareCall(sp)) {
             cs.setInt(1, d.getIdPrescripcion());
             if (d.getIdMedicamento() != null) cs.setInt(2, d.getIdMedicamento()); else cs.setNull(2, java.sql.Types.INTEGER);
-            cs.setString(3, d.getNombreMedicamento());
-            cs.setInt(4, d.getCantidad());
-            cs.setString(5, d.getDosis());
-            cs.setString(6, d.getFrecuencia());
-            cs.setString(7, d.getDuracion());
-            cs.setString(8, d.getIndicaciones());
+            cs.setString(3, recortar(d.getNombreMedicamento(), 150));
+            cs.setInt(4, d.getCantidad() > 0 ? d.getCantidad() : 1);
+            cs.setString(5, recortar(d.getDosis(), 100));
+            cs.setString(6, recortar(d.getFrecuencia(), 100));
+            cs.setString(7, recortar(d.getDuracion(), 100));
+            cs.setString(8, recortar(d.getIndicaciones(), 500));
             cs.setString(9, usuarioRegistro);
             try (ResultSet rs = cs.executeQuery()) {
                 if (rs.next()) {
@@ -169,6 +193,12 @@ public class PrescripcionDAOImpl implements PrescripcionDAO {
             }
         }
         return 0;
+    }
+
+    private String recortar(String valor, int maxLen) {
+        if (valor == null) return null;
+        String limpio = valor.trim();
+        return limpio.length() <= maxLen ? limpio : limpio.substring(0, maxLen);
     }
 
     private Prescripcion mapearResultSetPrescripcion(ResultSet rs) throws SQLException {

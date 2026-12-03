@@ -1,4 +1,4 @@
-﻿# Sistema Clínico y Farmacéutico NovaSalud - V3.2.1
+# Sistema Clínico y Farmacéutico NovaSalud - V3.2.1
 
 ## 1. Descripción General
 
