@@ -26,7 +26,9 @@ import java.util.Map;
 @WebFilter("/*")
 public class AuthFilter implements Filter {
 
-    @Override public void init(FilterConfig filterConfig) throws ServletException { }
+    @Override
+    public void init(FilterConfig filterConfig) throws ServletException {
+    }
 
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
@@ -78,15 +80,18 @@ public class AuthFilter implements Filter {
         }
     }
 
-    @Override public void destroy() { }
+    @Override
+    public void destroy() {
+    }
 
     private boolean sesionSigueVigente(HttpSession session) throws ServletException {
         try {
             int idUsuario = Integer.parseInt(String.valueOf(session.getAttribute("idUsuario")));
             int sessionVersion = Integer.parseInt(String.valueOf(session.getAttribute("sessionVersion")));
-            
+
             @SuppressWarnings("unchecked")
-            Map<String, Object> result = ApiClient.get("/auth/validar-sesion?idUsuario=" + idUsuario + "&sessionVersion=" + sessionVersion, Map.class);
+            Map<String, Object> result = ApiClient.get(
+                    "/auth/validar-sesion?idUsuario=" + idUsuario + "&sessionVersion=" + sessionVersion, Map.class);
             if (result != null && result.containsKey("vigente")) {
                 return Boolean.parseBoolean(String.valueOf(result.get("vigente")));
             }
@@ -117,8 +122,10 @@ public class AuthFilter implements Filter {
 
     private boolean esRutaPermitidaPorRol(String requestPath, String rol) {
         String r = normalizarRol(rol);
-        if (requestPath.startsWith("/acceso-denegado")) return true;
-        if ("ADMIN".equals(r)) return true;
+        if (requestPath.startsWith("/acceso-denegado"))
+            return true;
+        if ("ADMIN".equals(r))
+            return true;
 
         if ("RECEPCIONISTA".equals(r)) {
             return requestPath.startsWith("/pacientes")
@@ -134,7 +141,9 @@ public class AuthFilter implements Filter {
         if ("DOCTOR".equals(r)) {
             return requestPath.startsWith("/agenda-medico")
                     || requestPath.startsWith("/atencion-medica")
-                    || requestPath.startsWith("/catalogo-medicamentos");
+                    || requestPath.startsWith("/catalogo-medicamentos")
+                    || requestPath.startsWith("/historias-clinicas")
+                    || requestPath.startsWith("/historia-clinica");
         }
 
         if ("DIRECCION".equals(r)) {
@@ -146,5 +155,7 @@ public class AuthFilter implements Filter {
         return false;
     }
 
-    private String normalizarRol(String rol) { return rol == null ? "" : rol.trim().toUpperCase(); }
+    private String normalizarRol(String rol) {
+        return rol == null ? "" : rol.trim().toUpperCase();
+    }
 }

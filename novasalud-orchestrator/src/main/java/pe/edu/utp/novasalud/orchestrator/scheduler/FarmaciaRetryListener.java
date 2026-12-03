@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Tarea programada en el Orquestador para reintentar prescripciones con estado
@@ -79,27 +81,101 @@ public class FarmaciaRetryListener implements ServletContextListener {
                 }
 
                 PrescripcionDto prescripcion = new PrescripcionDto();
-                List<MedicamentoItemDto> items = new ArrayList<>();
-                MedicamentoItemDto med = new MedicamentoItemDto();
-                med.setNombre(recetaMedica);
-                med.setCantidad(1);
-                med.setDosis("Según indicación médica");
-                med.setFrecuencia("Según tratamiento");
-                med.setDuracion("Según evolución");
-                med.setIndicaciones(indicaciones);
-                items.add(med);
+                List<MedicamentoItemDto> items = parsearMedicamentosDeReceta(recetaMedica, indicaciones);
+                if (items.isEmpty()) {
+                    continue;
+                }
                 prescripcion.setMedicamentos(items);
 
                 JsonObject farmaciaResp = farmaciaApiClient.enviarPrescripcionAFarmacia(idPaciente, idMedico, idAtencion, indicaciones, prescripcion, token, correlationId);
                 if (farmaciaResp != null) {
                     atencionApiClient.actualizarEstadoFarmacia(idAtencion, "ENVIADO_A_FARMACIA", token, correlationId);
                     TraceService.logStep(correlationId, "REINTENTO_FARMACIA_EXITOSO", "NOVASALUD-ORCHESTRATOR", "SUCCESS",
-                            "Prescripción pendiente para atención ID " + idAtencion + " transferida a Farmacia con éxito.");
-                    AppLogger.info(FarmaciaRetryListener.class, "Atención ID " + idAtencion + " reintentada y actualizada a ENVIADO_A_FARMACIA.");
+                            "Prescripción pendiente para atención ID " + idAtencion + " transferida a Farmacia con éxito (" + items.size() + " medicamento(s)).");
+                    AppLogger.info(FarmaciaRetryListener.class, "Atención ID " + idAtencion + " reintentada y actualizada a ENVIADO_A_FARMACIA (" + items.size() + " medicamento(s)).");
                 }
             }
         } catch (Exception ex) {
             AppLogger.error(FarmaciaRetryListener.class, "Error en ciclo de reintento de resiliencia SOA: " + ex.getMessage(), ex);
         }
+    }
+
+    /**
+     * Reconstruye la lista de medicamentos individuales a partir del texto estructurado
+     * persistido en atencion_medica.receta_medica:
+     * "Nombre (dosis, frecuencia, duracion, Cant: N); Nombre2 (...) | notas"
+     */
+    private static final Pattern PATRON_MEDICAMENTO = Pattern.compile(
+            "^(.*?)\\s*\\(([^()]+,\\s*[^()]+,\\s*[^()]+,\\s*Cant:\\s*(\\d+))\\)\\s*$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private List<MedicamentoItemDto> parsearMedicamentosDeReceta(String recetaMedica, String indicaciones) {
+        List<MedicamentoItemDto> items = new ArrayList<>();
+        if (recetaMedica == null || recetaMedica.isBlank()) {
+            return items;
+        }
+
+        // Separar posibles observaciones adicionales después de " | "
+        String cuerpoMedicamentos = recetaMedica;
+        String notaAdicional = null;
+        int idxPipe = recetaMedica.indexOf(" | ");
+        if (idxPipe >= 0) {
+            cuerpoMedicamentos = recetaMedica.substring(0, idxPipe).trim();
+            notaAdicional = recetaMedica.substring(idxPipe + 3).trim();
+        }
+
+        String indicacionFinal = (indicaciones != null && !indicaciones.isBlank())
+                ? indicaciones.trim()
+                : notaAdicional;
+
+        String[] segmentos = cuerpoMedicamentos.split(";");
+        for (String seg : segmentos) {
+            String texto = seg.trim();
+            if (texto.isBlank()) {
+                continue;
+            }
+
+            MedicamentoItemDto med = new MedicamentoItemDto();
+            Matcher matcher = PATRON_MEDICAMENTO.matcher(texto);
+            if (matcher.matches()) {
+                String nombre = matcher.group(1).trim();
+                String bloqueDetalle = matcher.group(2).trim();
+                int cantidad = 1;
+                try {
+                    cantidad = Math.max(1, Integer.parseInt(matcher.group(3).trim()));
+                } catch (NumberFormatException ignored) {
+                }
+
+                String[] partes = bloqueDetalle.split(",");
+                String dosis = partes.length > 0 ? partes[0].trim() : "Según indicación médica";
+                String frecuencia = partes.length > 1 ? partes[1].trim() : "Cada 8 horas";
+                String duracion = partes.length > 2 ? partes[2].trim() : "3 días";
+
+                med.setNombre(recortar(nombre, 150));
+                med.setDosis(recortar(dosis, 100));
+                med.setFrecuencia(recortar(frecuencia, 100));
+                med.setDuracion(recortar(duracion, 100));
+                med.setCantidad(cantidad);
+                med.setIndicaciones(recortar(indicacionFinal, 500));
+            } else {
+                // Fallback para recetas escritas en texto libre sin formato estructurado
+                med.setNombre(recortar(texto, 150));
+                med.setCantidad(1);
+                med.setDosis("Según indicación médica");
+                med.setFrecuencia("Según tratamiento");
+                med.setDuracion("Según evolución");
+                med.setIndicaciones(recortar(indicacionFinal, 500));
+            }
+            items.add(med);
+        }
+
+        return items;
+    }
+
+    private String recortar(String valor, int maxLen) {
+        if (valor == null) return null;
+        String limpio = valor.trim();
+        return limpio.length() <= maxLen ? limpio : limpio.substring(0, maxLen);
     }
 }
