@@ -2,308 +2,242 @@
 
 ## 1. Descripción General
 
-El **Sistema NovaSalud V3.2.1** es una solución empresarial de salud desarrollada en **Java 17 / Jakarta EE 10** bajo una **Arquitectura Orientada a Servicios (SOA) Desacoplada**.
+El **Sistema NovaSalud V3.2.1** es una solución empresarial de salud desarrollada en **Java 17 / Jakarta EE 10** bajo una **Arquitectura Orientada a Servicios (SOA) Desacoplada**, contenerizada con **Docker Compose**.
 
-El sistema distribuye sus capacidades de negocio en microservicios independientes y coordina el flujo clínico transaccional (Cita $\rightarrow$ Consulta Médica $\rightarrow$ Prescripción $\rightarrow$ Farmacia) mediante un servicio **Orquestador REST SOA** (`novasalud-orchestrator`), aplicando el patrón **Database-per-Service** con dos bases de datos MySQL aisladas (`bd_citasmedicas_v321` y `bd_famacia`).
+El ecosistema distribuye sus capacidades de negocio en microservicios independientes conectados a través de un **Enterprise Service Bus (`novasalud-esb` con Apache Camel 4.4)**, coordina el flujo clínico transaccional (Cita → Pago → Consulta Médica → Prescripción → Dispensación POS en Farmacia) mediante un **Orquestador REST SOA (`novasalud-orchestrator`)** con recuperación automática ante fallos, aplica el patrón **Database-per-Service** con dos bases de datos MySQL 8.0 aisladas (`bd_citasmedicas_v321` y `bd_famacia`), e incorpora **observabilidad de logs en tiempo real con Dozzle**.
 
 ---
 
 ## 2. Tecnologías Utilizadas
 
-- **Lenguaje / JDK:** Java 17
+- **Lenguaje / JDK:** Java 17 (Eclipse Temurin)
 - **Plataforma Web:** Jakarta EE 10 (Servlet API 6.0, JAX-RS / Jakarta REST 3.1)
+- **Enterprise Service Bus (ESB):** Apache Camel 4.4.0 (`camel-core-engine`, `camel-servlet`, `camel-http`)
 - **Vistas Web:** JSP 3.0 / JSTL 3.0 / Bootstrap 5.3 / Bootstrap Icons
 - **Seguridad & Tokens:** JSON Web Tokens (JJWT 0.11.5), BCrypt (`jbcrypt 0.4`), Tokens anti-CSRF, Control de Sesión Remoto (`session_version`), Filtros CORS
 - **Pool de Conexiones JDBC:** HikariCP 5.0.1
 - **Persistencia & BD:** JDBC nativo con Stored Procedures, MySQL Connector/J 8.0.33, MySQL 8.0
-- **Formato de Comunicación Inter-Servicios:** JSON (`com.google.code.gson:gson:2.10.1`)
+- **Formato de Comunicación Inter-Servicios:** JSON (`com.google.code.gson:gson:2.10.1` / Jackson)
 - **Cliente HTTP REST:** `java.net.http.HttpClient` (Nativo Java 11+)
 - **Documentación de APIs:** OpenAPI 3.0 / Swagger UI v5
+- **Observabilidad y Trazabilidad:** Dozzle (`amir20/dozzle:latest`), Header distribuido `X-Correlation-ID`
+- **Contenerización & Despliegue:** Docker + Docker Compose (9 contenedores)
 - **Gestor de Construcción:** Apache Maven Multi-Módulo
 - **Servidor de Aplicaciones:** Apache Tomcat 10.1+ (compatible con Jakarta EE 10)
 
 ---
 
-## 3. Arquitectura del Proyecto (Módulos Maven)
+## 3. Arquitectura del Proyecto (7 Módulos Maven + Docker + Observabilidad)
 
-El proyecto está administrado por un POM Padre (`novasalud-parent`) compuesto por **6 módulos independientes**:
+El proyecto está administrado por un POM Padre (`novasalud-parent`) compuesto por **7 módulos independientes**, más la infraestructura de base de datos, Docker Compose y observabilidad:
 
 ```text
 SistemaARQ/
-├── pom.xml                             # POM Padre Multi-Módulo Maven
+├── pom.xml                             # POM Padre Multi-Módulo Maven (7 módulos)
+├── Dockerfile                          # Build multi-stage (Maven 3.9 + Tomcat 10.1 JDK 17)
+├── docker-compose.yml                  # Orquestación de los 9 contenedores del ecosistema
+├── docker/                             # Configuración Docker (api.properties y scripts init MySQL)
 ├── databaseMysql/                      # Scripts SQL Oficiales de las Bases de Datos
 │   ├── v321/                           # Scripts de bd_citasmedicas_v321
 │   ├── Farmacia/                       # Scripts de bd_famacia
 │   └── PASOS_DESPLIEGUE_BASES_DATOS.md # Guía unificada de despliegue de BD
-├── novasalud-citas-web/                # Frontend Web MVC para Citas y Atención Clínica (JSP/Servlets)
-├── novasalud-citas-api/                # Microservicio REST para Pacientes, Médicos, Citas y Pagos
-├── novasalud-atencion-api/             # Microservicio REST para Registro Clínico e Historias Clínicas
-├── novasalud-orchestrator/             # Servicio Orquestador REST SOA (Coordinación transaccional)
-├── novasalud-farmacia-api/             # Microservicio REST para Prescripciones, Inventario y Medicamentos
-└── novasalud-farmacia-web/             # Frontend Web MVC para Dispensación y Punto de Venta
+├── Diagramas/                          # Diagramas BPM/SOA y evidencias de ejecución
+├── novasalud-esb/                      # Enterprise Service Bus (Apache Camel 4.4)
+├── novasalud-orchestrator/             # Servicio Orquestador REST SOA + Resiliencia
+├── novasalud-citas-api/                # Microservicio REST: Pacientes, Médicos, Citas y Pagos
+├── novasalud-atencion-api/             # Microservicio REST: Registro Clínico e Historias Clínicas
+├── novasalud-farmacia-api/             # Microservicio REST: Prescripciones, Inventario y Ventas
+├── novasalud-citas-web/                # Frontend Web MVC para Citas y Atención Clínica
+└── novasalud-farmacia-web/             # Frontend Web MVC para Recetas y Punto de Venta (POS)
 ```
 
-### Topología y Puertos de Comunicación:
+### Topología y Puertos (Despliegue Docker Compose)
 
-| Módulo | Tipo | Puerto por Defecto | Context Path Base | Base de Datos Asociada |
+| Contenedor / Módulo | Tipo | Puerto Host | Context Path / URL Base | Base de Datos / Rol |
 | :--- | :---: | :---: | :--- | :--- |
-| **`novasalud-citas-web`** | Frontend MVC | `:8080` | `/novasalud-citas-web` | Consume APIs REST |
-| **`novasalud-citas-api`** | Microservicio REST | `:8080` | `/novasalud-citas-api/api` | `bd_citasmedicas_v321` |
+| **`novasalud-citas-web`** | Frontend MVC | `:8080` | `/novasalud-citas-web` | Consume APIs vía ESB |
+| **`novasalud-farmacia-web`** | Frontend MVC | `:8081` | `/novasalud-farmacia-web` | Consume APIs vía ESB |
 | **`novasalud-atencion-api`** | Microservicio REST | `:8082` | `/novasalud-atencion-api/api` | `bd_citasmedicas_v321` |
 | **`novasalud-orchestrator`** | Orquestador SOA | `:8083` | `/novasalud-orchestrator/api` | *Stateless (Sin BD)* |
-| **`novasalud-farmacia-api`** | Microservicio REST | `:8081` | `/novasalud-farmacia-api/api` | `bd_famacia` |
-| **`novasalud-farmacia-web`** | Frontend MVC | `:8081` | `/novasalud-farmacia-web` | Consume APIs REST |
+| **`novasalud-citas-api`** | Microservicio REST | `:8084` | `/novasalud-citas-api/api` | `bd_citasmedicas_v321` |
+| **`novasalud-farmacia-api`** | Microservicio REST | `:8085` | `/novasalud-farmacia-api/api` | `bd_famacia` |
+| **`novasalud-esb`** | Enterprise Service Bus | `:8086` | `/novasalud-esb/esb` | Enrutamiento, JWT, Content Enricher |
+| **`novasalud-dozzle`** | Observabilidad | `:8888` | `/` | Logs en tiempo real de los contenedores |
+| **`novasalud-mysql`** | Base de Datos | `:3307` | `mysql:3306` *(red interna)* | `bd_citasmedicas_v321` y `bd_famacia` |
 
 ---
 
-## 4. Flujo de Orquestación SOA (`novasalud-orchestrator`)
+## 4. Enterprise Service Bus (`novasalud-esb` — Apache Camel)
 
-Al atender una consulta médica, el frontend invoca al Orquestador (`POST /api/orquestacion/atencion`), el cual ejecuta el siguiente flujo coordinado:
+El módulo **`novasalud-esb`** implementa el bus de integración centralizado sobre **Apache Camel 4.4**, evitando el acoplamiento punto a punto entre los portales web, el orquestador y los microservicios de dominio.
 
-1. **Generación de Trazabilidad:** Genera un encabezado `X-Correlation-ID` que se propaga a todos los microservicios.
-2. **Paso 1 (Validar Cita y Pago):** Llama a `novasalud-citas-api` (`GET /api/citas/{idCita}`). Valida que la cita exista y su estado de pago sea estrictamente `PAGADO`.
-3. **Paso 2 (Registrar Atención):** Llama a `novasalud-atencion-api` (`POST /api/atencion-medica`) para persistir el acto médico (diagnóstico CIE-10, síntomas, receta).
-4. **Paso 3 (Transferir Prescripción con Resiliencia):** Si la atención incluye receta, transfiere los medicamentos a `novasalud-farmacia-api` (`POST /api/farmacia/prescripciones`). Si Farmacia no responde o presenta timeout, aplica fallback asignando el estado `PENDIENTE_ENVIO_FARMACIA` sin abortar la atención clínica.
+### 4.1. Rutas Expuestas (`/novasalud-esb/esb/*`)
+
+| Ruta en el ESB | Servicio Destino | Autenticación | Descripción |
+| :--- | :--- | :---: | :--- |
+| `GET /esb/health` | Interno (ESB) | Pública | Health Check JSON con el estado `UP` y rutas activas |
+| `/esb/citas/**` | `novasalud-citas-api` | JWT *(excepto login)* | Enrutamiento a Pacientes, Médicos, Citas y Pagos |
+| `/esb/atencion/**` | `novasalud-atencion-api` | JWT | Enrutamiento a Atenciones Médicas e Historias Clínicas |
+| `/esb/farmacia/prescripciones/**` | `novasalud-farmacia-api` | JWT | Enrutamiento + **Patrón Content Enricher** en `GET` |
+| `/esb/farmacia/**` | `novasalud-farmacia-api` | JWT | Enrutamiento a Medicamentos, Lotes, Stock y Ventas |
+| `/esb/orquestacion/**` | `novasalud-orchestrator` | JWT | Enrutamiento al proceso orquestado de atención médica |
+
+### 4.2. Políticas Transversales y Patrones EIP Implementados
+
+1. **Trazabilidad Distribuida (`CorrelationIdProcessor`):** Verifica el encabezado `X-Correlation-ID` en cada petición; si el consumidor no lo envía, genera uno automáticamente (`ESB-YYYYMMDDHHMMSS-<uuid>`) y lo propaga hacia el servicio destino y en la respuesta.
+2. **Seguridad Centralizada (`SecurityPolicyProcessor`):** Valida la firma HMAC-SHA256 del token Bearer JWT en el perímetro del bus antes de reenviar hacia los servicios internos.
+3. **Auditoría de Integración (`AuditLogProcessor`):** Registra en consola (visible en Dozzle) el inicio, servicio destino, estado HTTP y tiempo de respuesta de cada mensaje que atraviesa el bus.
+4. **Patrón Content Enricher (`PrescripcionContentEnricherProcessor`):** Al consultar prescripciones (`GET /esb/farmacia/prescripciones`), el ESB intercepta la respuesta de Farmacia y la enriquece automáticamente con los datos del **Paciente** (nombre y DNI) y del **Médico** (nombre y CMP) desde `citas-api` y el **Diagnóstico** desde `atencion-api`, con caché por petición y tolerancia a fallos.
+5. **Manejo Estandarizado de Errores:** Si un microservicio destino está caído o excede timeout (`ESB_CONNECT_TIMEOUT_SECONDS=3`, `ESB_RESPONSE_TIMEOUT_SECONDS=15`), responde un JSON controlado **`503 SERVICIO_NO_DISPONIBLE`** (o **`502 ERROR_INTEGRACION`**).
+
+### 4.3. Variables de Entorno del ESB (`EsbConfig.java`)
+
+```env
+CITAS_API_URL=http://citas-api:8080/novasalud-citas-api/api
+ATENCION_API_URL=http://atencion-api:8080/novasalud-atencion-api/api
+FARMACIA_API_URL=http://farmacia-api:8080/novasalud-farmacia-api/api
+ORCHESTRATOR_API_URL=http://orchestrator:8080/novasalud-orchestrator/api
+NOVASALUD_JWT_SECRET=NovaSaludSystemSecretKeyHMAC256BitsLongForSecureJwtTokenSigning2026UTP
+ESB_CONNECT_TIMEOUT_SECONDS=3
+ESB_RESPONSE_TIMEOUT_SECONDS=15
+```
 
 ---
 
-## 5. Bases de Datos (Database-per-Service)
+## 5. Flujo de Orquestación SOA y Resiliencia (`novasalud-orchestrator`)
 
-El sistema requiere dos bases de datos MySQL independientes:
+Al finalizar una consulta médica, el frontend invoca al Orquestador a través del ESB (`POST /esb/orquestacion/atencion` → `POST /api/orquestacion/atencion`), ejecutando el siguiente flujo coordinado:
+
+1. **Generación de Trazabilidad (`TraceService`):** Genera/propaga un encabezado único `X-Correlation-ID` (`CORR-YYYYMMDD-000001`) hacia todos los microservicios y logs de auditoría.
+2. **Paso 1 — Validar Cita y Pago:** Consulta a `novasalud-citas-api` vía ESB (`GET /esb/citas/citas/{idCita}`). Verifica que la cita exista y que su estado de pago sea estrictamente `PAGADO` (de lo contrario retorna `ERROR_CITA_NO_PAGADA`).
+3. **Paso 2 — Registrar Atención Médica:** Invoca a `novasalud-atencion-api` vía ESB (`POST /esb/atencion/atencion-medica`) para persistir el acto clínico (diagnóstico, síntomas, tratamiento, receta e indicaciones).
+4. **Paso 3 — Transferir Prescripción con Resiliencia (Store & Forward):**
+   - Si la atención incluye receta, envía los medicamentos a `novasalud-farmacia-api` vía ESB (`POST /esb/farmacia/prescripciones`) y actualiza el estado a `ENVIADO_A_FARMACIA`.
+   - **Tolerancia a fallos:** Si Farmacia está caída o no responde, la atención médica **no se pierde**; se marca como `PENDIENTE_ENVIO_FARMACIA`.
+   - **Recuperación Automática (`FarmaciaRetryListener`):** Un worker programado en segundo plano (`ScheduledExecutorService`, delay inicial 30s, frecuencia cada 2 minutos) detecta las atenciones en estado `PENDIENTE_ENVIO_FARMACIA` y reintenta automáticamente la entrega a Farmacia hasta lograr consistencia eventual (`ENVIADO_A_FARMACIA`), garantizando **idempotencia** (`409 Conflict` ante duplicados de `codigo_prescripcion`).
+5. **Paso 4 — Despacho en POS de Farmacia:** Desde `novasalud-farmacia-web/prescripciones`, el farmacéutico puede hacer clic en **Despachar en POS**, precargando automáticamente datos del paciente y medicamentos en el carrito; al emitir la boleta (`sp_registrar_venta`), la prescripción pasa automáticamente a estado `ATENDIDA`.
+
+---
+
+## 6. Observabilidad y Trazabilidad en Tiempo Real (`novasalud-dozzle`)
+
+El ecosistema incluye **`novasalud-dozzle`** (`amir20/dozzle:latest`), una interfaz web ligera de monitoreo de logs en tiempo real montada en modo solo lectura sobre el socket de Docker (`/var/run/docker.sock:ro`).
+
+- **URL de Acceso:** `http://localhost:8888/`
+- **Título configurado:** `NovaSalud SOA - Observabilidad y Trazabilidad`
+
+### ¿Qué permite demostrar y monitorear en vivo?
+
+1. **Trazabilidad End-to-End por `X-Correlation-ID`:** Al abrir en vista dividida los logs de `novasalud-orchestrator` y `novasalud-esb`, puedes seguir el mismo `CORR-...` desde el ingreso al Orquestador, pasando por el ESB hasta las APIs de Citas, Atención y Farmacia.
+2. **Auditoría del Content Enricher:** Muestra en tiempo real cómo `novasalud-esb` enriquece las recetas de Farmacia consultando a `citas-api` y `atencion-api`.
+3. **Prueba en Vivo de Caída y Auto-Recuperación:**
+   ```bash
+   # 1. Simular caída del microservicio de Farmacia
+   docker stop novasalud-farmacia-api
+
+   # 2. Registrar una atención con receta desde Citas Web
+   #    -> En Dozzle se observará: "Farmacia API no disponible. Prescripción marcada como PENDIENTE_ENVIO_FARMACIA"
+
+   # 3. Restaurar el microservicio de Farmacia
+   docker start novasalud-farmacia-api
+
+   # 4. Observar en Dozzle (novasalud-orchestrator) la ejecución automática de FarmaciaRetryListener
+   #    -> "Atención ID X reintentada y actualizada a ENVIADO_A_FARMACIA"
+   ```
+
+---
+
+## 7. Bases de Datos (Database-per-Service)
+
+El sistema utiliza dos bases de datos MySQL 8.0 independientes (creadas e inicializadas automáticamente por Docker en el primer arranque):
 
 1. **`bd_citasmedicas_v321`** (Dominio de Citas y Atención Clínica):
-   * Usuario: `usuario_citas`
-   * Contraseña: `ISO/IEC27001`
-   * URL JDBC: `jdbc:mysql://localhost:3306/bd_citasmedicas_v321?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC`
-2. **`bd_famacia`** (Dominio de Farmacia y Medicamentos):
-   * Usuario: `usuario_farmacia`
-   * Contraseña: `Farmacia2026*`
-   * URL JDBC: `jdbc:mysql://localhost:3306/bd_famacia?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC`
+   * Usuario: `usuario_citas` | Contraseña: `ISO/IEC27001`
+   * URL JDBC (local): `jdbc:mysql://localhost:3306/bd_citasmedicas_v321?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC`
+   * Puerto expuesto en Docker: `localhost:3307` (`root` / `root`)
+2. **`bd_famacia`** (Dominio de Farmacia, Inventario, Prescripciones y Ventas):
+   * Usuario: `usuario_farmacia` | Contraseña: `Farmacia2026*`
+   * URL JDBC (local): `jdbc:mysql://localhost:3306/bd_famacia?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC`
 
-> Para consultar la guía detallada de ejecución y orden de scripts SQL, revisa el archivo:  
+> Para consultar la guía detallada de ejecución y orden de scripts SQL, revisa:  
 > 👉 [databaseMysql/PASOS_DESPLIEGUE_BASES_DATOS.md](databaseMysql/PASOS_DESPLIEGUE_BASES_DATOS.md)
 
 ---
 
-## 6. Archivos de Configuración por Proyecto (`api.properties` y `db.properties`)
+## 8. Archivos de Configuración por Proyecto
 
-Cada módulo gestiona sus conexiones a base de datos y endpoints de servicios externos de forma desacoplada en su carpeta `src/main/resources/`:
+Cada módulo soporta propiedades locales (`src/main/resources/`) y sobreescritura mediante variables de entorno / archivos en `docker/config/` al desplegar en Docker:
 
-### 6.1. `novasalud-citas-web` (`src/main/resources/api.properties`)
-Configura las URLs base de los microservicios que consume el cliente HTTP (`ApiClient.java`) del frontend de citas:
-```properties
-# URL Base para Citas, Pacientes, Médicos, Horarios, Especialidades, Tarifas
-citas.api.url=http://localhost:8080/novasalud-citas-api/api
-
-# URL Base para Atención Médica e Historias Clínicas
-atencion.api.url=http://localhost:8082/novasalud-atencion-api/api
-
-# URL Base para Orquestador SOA
-orchestrator.api.url=http://localhost:8083/novasalud-orchestrator/api
-
-# Fallback Legacy
-api.base.url=http://localhost:8080/novasalud-citas-api/api
-```
+- **`docker/config/novasalud-citas-web/api.properties`:** Apunta Citas, Atención y Orquestador hacia el ESB (`http://esb:8080/novasalud-esb/esb/...`).
+- **`docker/config/novasalud-farmacia-web/api.properties`:** Apunta el frontend de Farmacia hacia el ESB (`http://esb:8080/novasalud-esb/esb/farmacia`).
+- **`novasalud-citas-api` / `novasalud-atencion-api` / `novasalud-farmacia-api` (`db.properties`):** Configuran HikariCP, URL JDBC y clave secreta JWT (sobreescritos por `DB_URL`, `DB_USER`, `DB_PASSWORD` y `NOVASALUD_JWT_SECRET` en `docker-compose.yml`).
+- **`novasalud-orchestrator` (`orchestrator.properties`):** Configura URLs de servicios y JWT (en Docker apunta al ESB mediante variables `CITAS_API_URL`, `ATENCION_API_URL` y `FARMACIA_API_URL`).
+- **`novasalud-esb` (`EsbConfig.java`):** Lee las URLs internas de los 4 servicios backend y timeouts desde variables de entorno.
 
 ---
 
-### 6.2. `novasalud-citas-api` (`src/main/resources/db.properties`)
-Configura la conexión a la base de datos de Citas, el pool HikariCP y la firma de tokens JWT:
-```properties
-# Configuración de Base de Datos - NovaSalud Backend API
-db.url=jdbc:mysql://localhost:3306/bd_citasmedicas_v321?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
-db.user=usuario_citas
-db.password=ISO/IEC27001
-db.driver=com.mysql.cj.jdbc.Driver
+## 9. Credenciales de Prueba del Sistema
 
-# Parámetros de Configuración del Pool HikariCP
-db.pool.maximumPoolSize=10
-db.pool.minimumIdle=2
-db.pool.idleTimeout=30000
-db.pool.connectionTimeout=10000
-db.pool.maxLifetime=1800000
+### 9.1. Portal de Citas Médicas (`novasalud-citas-web`)
+- **URL:** `http://localhost:8080/novasalud-citas-web/`
+- **Contraseña universal:** `123456`
 
-# Clave Secreta para Firma de Tokens JWT (256-bit HMAC Secret)
-jwt.secret=NovaSaludSystemSecretKeyHMAC256BitsLongForSecureJwtTokenSigning2026UTP
-```
+| Rol | Usuario | Contraseña | Uso sugerido |
+| :--- | :--- | :---: | :--- |
+| Administrador General | `administrador` | `123456` | Gestión completa de catálogos, horarios y usuarios |
+| Recepcionista | `recepcionista1`, `recepcionista2` | `123456` | Registro de pacientes y agendamiento de citas |
+| Cajero | `cajero1`, `cajero2` | `123456` | Cobro de citas médicas en caja |
+| Médicos (`DOCTOR`) | `valeria.rojas`, `luis.herrera`, `camila.torres`, `marco.salas`, `ana.beltran`, `diego.munoz` | `123456` | Agenda médica, atención clínica, historias clínicas y prescripción |
+| Dirección | `direccion` | `123456` | Reportes gerenciales y estadísticas |
 
----
+### 9.2. Portal de Farmacia (`novasalud-farmacia-web`)
+- **URL:** `http://localhost:8081/novasalud-farmacia-web/`
+- **Contraseña universal:** `Farmacia2026*`
 
-### 6.3. `novasalud-atencion-api` (`src/main/resources/db.properties`)
-Configura la conexión a la base de datos para atención clínica, pool HikariCP y validación JWT:
-```properties
-# Configuración de Base de Datos - NovaSalud Atención API
-db.url=jdbc:mysql://localhost:3306/bd_citasmedicas_v321?useSSL=false&allowPublicKeyRetrieval=true&noAccessToProcedureBodies=true&serverTimezone=UTC
-db.user=usuario_citas
-db.password=ISO/IEC27001
-db.driver=com.mysql.cj.jdbc.Driver
-
-# Parámetros de Configuración del Pool HikariCP
-db.pool.maximumPoolSize=10
-db.pool.minimumIdle=2
-db.pool.idleTimeout=30000
-db.pool.connectionTimeout=10000
-db.pool.maxLifetime=1800000
-
-# Clave Secreta para Firma de Tokens JWT (256-bit HMAC Secret)
-jwt.secret=NovaSaludSystemSecretKeyHMAC256BitsLongForSecureJwtTokenSigning2026UTP
-```
+| Rol | Usuario | Contraseña | Uso sugerido |
+| :--- | :--- | :---: | :--- |
+| Administrador Farmacia | `admin` | `Farmacia2026*` | Gestión de inventario, lotes, proveedores, recetas y POS |
+| Químico Farmacéutico | `qf_martinez` | `Farmacia2026*` | Revisión de prescripciones y despacho en POS |
+| Técnico / Cajero | `cajero01` | `Farmacia2026*` | Ventas directas en Punto de Venta (POS) |
 
 ---
 
-### 6.4. `novasalud-orchestrator` (`src/main/resources/orchestrator.properties`)
-Configura los endpoints de los 3 microservicios coordinados por el orquestador stateless:
-```properties
-# Configuración de URLs de Microservicios Backend para NovaSalud Orchestrator
-citas.api.url=http://localhost:8080/novasalud-citas-api/api
-atencion.api.url=http://localhost:8082/novasalud-atencion-api/api
-farmacia.api.url=http://localhost:8081/novasalud-farmacia-api/api
+## 10. Compilación, Despliegue y Enlaces de Verificación
 
-# Clave Secreta JWT compartida
-jwt.secret=NovaSaludSystemSecretKeyHMAC256BitsLongForSecureJwtTokenSigning2026UTP
-```
+### 10.1. Opción Recomendada: Despliegue Completo con Docker Compose
 
----
-
-### 6.5. `novasalud-farmacia-api` (`src/main/resources/db.properties`)
-Configura la base de datos aislada de farmacia (`bd_famacia`), pool HikariCP y clave JWT propia:
-```properties
-# Configuración de Base de Datos - NovaSalud Farmacia Backend API
-db.url=jdbc:mysql://localhost:3306/bd_famacia?useSSL=false&allowPublicKeyRetrieval=true&noAccessToProcedureBodies=true&serverTimezone=UTC
-db.user=usuario_farmacia
-db.password=Farmacia2026*
-db.driver=com.mysql.cj.jdbc.Driver
-
-# Parámetros de Configuración del Pool HikariCP
-db.pool.maximumPoolSize=10
-db.pool.minimumIdle=2
-db.pool.idleTimeout=30000
-db.pool.connectionTimeout=10000
-db.pool.maxLifetime=1800000
-
-# Clave Secreta para Firma de Tokens JWT (256-bit HMAC Secret)
-jwt.secret=NovaSaludFarmaciaSystemSecretKeyHMAC256BitsLongForSecureJwtTokenSigning2026UTP
-```
-
----
-
-### 6.6. `novasalud-farmacia-web` (`src/main/resources/api.properties`)
-Configura la ruta de la API REST de Farmacia consumida por la interfaz web de farmacia:
-```properties
-# URL Base de la API Backend de Farmacia (novasalud-farmacia-api)
-api.base.url=http://localhost:8080/novasalud-farmacia-api/api
-```
-
----
-
-## 7. Credenciales de Prueba del Sistema
-
-### Usuarios de Acceso Web:
-
-**Sistema de Citas** (http://localhost:8080/novasalud-citas-web) – contraseña `123456`:
-- **Administrador:** `administrador` (Rol: `ADMIN`)
-- **Recepcionistas:** `recepcionista1`, `recepcionista2` (Rol: `RECEPCIONISTA`)
-- **Cajeros:** `cajero1`, `cajero2` (Rol: `CAJERO`)
-- **Dirección:** `direccion` (Rol: `DIRECCION`)
-- **Médicos:** `valeria.rojas`, `luis.herrera`, `camila.torres`, `marco.salas`, `ana.beltran`, `diego.munoz`, entre otros (Rol: `DOCTOR`)
-
-> El usuario `doctor` existe en la base de datos pero está **INACTIVO**; para pruebas use un médico activo, por ejemplo `valeria.rojas`.
-
-**Sistema de Farmacia** (http://localhost:8081/novasalud-farmacia-web) – contraseña `Farmacia2026*`:
-- **Administrador:** `admin` (Rol: `ADMINISTRADOR`)
-- **Químico Farmacéutico:** `qf_martinez` (Rol: `QUIMICO_FARMACEUTICO`)
-- **Técnico de Farmacia:** `cajero01` (Rol: `TECNICO_FARMACIA`)
-
----
-
-## 8. Compilación, Instalación y Puesta en Marcha
-
-### 8.1. Requisitos Previos
-* **Java Development Kit (JDK):** Versión 17 o superior (`java -version`).
-* **Apache Maven:** Versión 3.8 o superior (`mvn -version`).
-* **MySQL Server:** Versión 8.0 o superior en puerto 3306.
-* **Apache Tomcat:** Versión 10.1+ (con soporte para Jakarta EE 10 / Servlet 6.0).
-
----
-
-### 8.2. Paso 1: Despliegue de Bases de Datos en MySQL
-
-Ejecutar los scripts oficiales en el orden establecido:
+**Requisitos:** Docker Desktop (con Docker Compose v2).  
+*(En Windows, asegúrate de que IIS no esté ocupando los puertos `8085`/`8086`; de ser necesario, ejecuta `iisreset /stop` como Administrador).*
 
 ```bash
-# 1. Base de Datos Citas Médicas
-mysql -u root -p < "databaseMysql/v321/00_instalacion_completa_bd_citasmedicas_v321.sql"
-mysql -u usuario_citas -pISO/IEC27001 < "databaseMysql/v321/01_stored_procedures_completos_v321.sql"
+# Construir e iniciar los 9 contenedores (MySQL, 4 APIs/Orquestador, ESB, 2 Webs y Dozzle)
+docker compose up -d --build
 
-# 2. Base de Datos Farmacia
-mysql -u root -p < "databaseMysql/Farmacia/00_bd_farmacia_v1.sql"
-mysql -u root -p < "databaseMysql/Farmacia/01_bd_usuario.sql"
-mysql -u usuario_farmacia -pFarmacia2026* < "databaseMysql/Farmacia/02_insert_data_farmacia_v1.sql"
-mysql -u usuario_farmacia -pFarmacia2026* < "databaseMysql/Farmacia/03_bd_farmacia_sp_v1.sql"
+# Verificar estado de contenedores
+docker ps
+
+# Detener todos los contenedores (preservando datos de MySQL)
+docker compose stop
+
+# Volver a iniciar sin recompilar
+docker compose start
 ```
 
----
-
-### 8.3. Paso 2: Compilación de Todos los Módulos con Maven
-
-Desde la raíz del proyecto (`SistemaARQ`), ejecutar el comando Maven multi-módulo para compilar y empaquetar todos los proyectos en un solo paso:
+### 10.2. Opción Manual: Maven + Apache Tomcat 10.1+
 
 ```bash
+# Compilar los 7 módulos WAR desde la raíz
 mvn clean package -DskipTests
 ```
+Los artefactos se generan en `target/*.war` (`novasalud-citas-web`, `novasalud-citas-api`, `novasalud-atencion-api`, `novasalud-orchestrator`, `novasalud-farmacia-api`, `novasalud-farmacia-web` y `novasalud-esb`) para desplegarlos en `webapps/` de Apache Tomcat 10.1+.
 
-Este comando generará los artefactos `.war` en las carpetas `target/` de cada módulo:
-* `novasalud-citas-web/target/novasalud-citas-web.war`
-* `novasalud-citas-api/target/novasalud-citas-api.war`
-* `novasalud-atencion-api/target/novasalud-atencion-api.war`
-* `novasalud-orchestrator/target/novasalud-orchestrator.war`
-* `novasalud-farmacia-api/target/novasalud-farmacia-api.war`
-* `novasalud-farmacia-web/target/novasalud-farmacia-web.war`
+### 10.3. Enlaces de Acceso y Verificación (Entorno Docker)
 
-*(Si deseas compilar un módulo en específico, simplemente ingresa a su carpeta y ejecuta `mvn clean package -DskipTests`).*
-
----
-
-### 8.4. Paso 3: Despliegue en Apache Tomcat 10.1+
-
-1. Iniciar Apache Tomcat.
-2. Copiar los archivos `.war` generados a la carpeta `webapps/` de tu instalación de Tomcat.
-3. Tomcat desplegará automáticamente las aplicaciones en sus respectivos contextos.
-
----
-
-### 8.5. Paso 4: Acceso y Verificación del Sistema
-
-Una vez desplegados los módulos, puedes acceder a través de tu navegador web:
-
-* **Módulo de Citas y Atención Médica Web:**  
-  👉 `http://localhost:8080/novasalud-citas-web/login`
-* **Módulo de Farmacia Web:**  
-  👉 `http://localhost:8080/novasalud-farmacia-web/login` (o en su puerto configurado)
-* **Documentación Interactiva Swagger UI (Citas API):**  
-  👉 `http://localhost:8080/novasalud-citas-api/swagger`
-* **Endpoint del Orquestador SOA:**  
-  👉 `http://localhost:8083/novasalud-orchestrator/api/orquestacion/atencion`
-
-
-1. Portal de Citas Médicas (novasalud-citas-web)
-
-🔗 URL: http://localhost:8080/novasalud-citas-web/
-🔑 Contraseña universal para todos los usuarios: 123456
-
-Rol	Usuario	Contraseña	Uso sugerido
-Administrador General	administrador	123456	Gestión completa de catálogos y usuarios.
-Médico General	doctor	123456	Atención de consultas y prescripción médica.
-Médica Especialista	valeria.rojas	123456	Dra. Valeria Rojas (Medicina General).
-Recepcionista (Mañana)	recepcionista1	123456	Agendamiento y registro de pacientes.
-Recepcionista (Tarde)	recepcionista2	123456	Agendamiento de citas.
-Cajero	cajero1	123456	Cobro de citas médicas en caja.
-2. Portal de Farmacia (novasalud-farmacia-web)
-
-🔗 URL: http://localhost:8081/novasalud-farmacia-web/
-🔑 Contraseña universal para farmacia: Farmacia2026*
-
-Rol	Usuario	Contraseña	Uso sugerido
-admin Farmacia	admin	Farmacia2026*	Gestión de inventario, proveedores y lotes.
-Químico Farmacéutico	qf_martinez	Farmacia2026*	Revisión y dispensación de recetas médicas.
-Técnico / Cajero	cajero01	Farmacia2026*
+* **Portal Web Citas Médicas:** `http://localhost:8080/novasalud-citas-web/`
+* **Portal Web Farmacia:** `http://localhost:8081/novasalud-farmacia-web/`
+* **Visor de Logs en Tiempo Real (Dozzle):** `http://localhost:8888/`
+* **ESB Apache Camel (Health Check JSON):** `http://localhost:8086/novasalud-esb/esb/health`
+* **Swagger UI — Orquestador SOA:** `http://localhost:8083/novasalud-orchestrator/swagger`
+* **Swagger UI — Citas API:** `http://localhost:8084/novasalud-citas-api/swagger`
+* **Swagger UI — Atención API:** `http://localhost:8082/novasalud-atencion-api/swagger`
+* **Swagger UI — Farmacia API:** `http://localhost:8085/novasalud-farmacia-api/swagger`
